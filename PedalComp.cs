@@ -40,7 +40,7 @@ namespace WDE.PedalComp
     [MachineDecl(Name = "Pedal Comp", ShortName = "PComp", Author = "thepedal", MaxTracks = 0)]
     public class PedalCompMachine : IBuzzMachine, INotifyPropertyChanged
     {
-        internal const string Version = "1.5";
+        internal const string Version = "1.5.1";
 
         readonly IBuzzMachineHost host;
 
@@ -484,9 +484,9 @@ namespace WDE.PedalComp
 
             for (int i = 0; i < n; i++)
             {
-                // ── Normalise to ±1.0 ────────────────────────────────────────
-                float inL = input[i].L * SCALE;
-                float inR = input[i].R * SCALE;
+                // ── Normalise to ±1.0 and sanitise ───────────────────────────
+                float inL = Clean(input[i].L * SCALE);
+                float inR = Clean(input[i].R * SCALE);
 
                 // ── Peak level ────────────────────────────────────────────────
                 float peak = MathF.Max(MathF.Abs(inL), MathF.Abs(inR));
@@ -498,6 +498,11 @@ namespace WDE.PedalComp
                 _rmsBuffer[_rmsWrite] = sq;
                 _rmsSum   = MathF.Max(0f, _rmsSum + sq);
                 _rmsWrite = (_rmsWrite + 1) % _rmsSize;
+                // Re-add the window from scratch once per pass (every 10 ms).
+                // The running sum keeps the rounding error of every add and
+                // subtract; after a loud burst that error outweighed the
+                // signal and RMS detection stopped working.
+                if (_rmsWrite == 0) ResumRms();
 
                 // ── Select detection level ────────────────────────────────────
                 float level = useRms ? MathF.Sqrt(_rmsSum / _rmsSize) : peak;
@@ -557,12 +562,47 @@ namespace WDE.PedalComp
                 if (--_colLeft == 0) { PushColumn(); _colLeft = colLen; }
             }
 
+            // Safety net: with clean input the state cannot go non-finite, but
+            // if it ever does, start the detector again rather than latch.
+            if (!float.IsFinite(env) || !float.IsFinite(_rmsSum))
+                ResetDetector();
+
             _meterIn  = maxIn;
             _meterOut = maxOut;
             _grDb     = maxGR;
             _detDb    = FastLinToDb(env);
 
             return write;
+        }
+
+        // Input guard. One NaN or infinite sample used to turn the envelope
+        // into NaN for good (compression stopped and the NaN went downstream),
+        // and one huge finite sample (1e30) held the gain down by 200 dB or
+        // more for many seconds. NaN and Inf become 0; anything beyond
+        // ±1024 (+60 dBFS) is clamped. x - x == 0 holds only for finite x.
+        // Normal audio passes unchanged.
+        const float IN_LIMIT = 1024f;
+
+        static float Clean(float x)
+        {
+            if (x - x != 0f) return 0f;
+            return x > IN_LIMIT ? IN_LIMIT : (x < -IN_LIMIT ? -IN_LIMIT : x);
+        }
+
+        void ResumRms()
+        {
+            float s = 0f;
+            var buf = _rmsBuffer;
+            for (int k = 0; k < buf.Length; k++) s += buf[k];
+            _rmsSum = s;
+        }
+
+        void ResetDetector()
+        {
+            env     = 0f;
+            Array.Clear(_rmsBuffer, 0, _rmsBuffer.Length);
+            _rmsSum = 0f;
+            Array.Clear(_laBuffer, 0, _laBuffer.Length);
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -933,6 +973,13 @@ namespace WDE.PedalComp
             float rawIn  = comp.MeterIn;
             float rawOut = comp.MeterOut;
             float rawGR  = comp.GrDb;
+
+            // The VU filters feed back, so one bad reading would stick; the
+            // machine publishes only finite values, this is belt and braces.
+            if (!float.IsFinite(vuIn))  vuIn  = 0f;
+            if (!float.IsFinite(vuOut)) vuOut = 0f;
+            if (!float.IsFinite(vuGR))  vuGR  = 0f;
+            if (!float.IsFinite(grPeakHold)) grPeakHold = 0f;
 
             vuIn  = rawIn  + (vuIn  - rawIn)  * (rawIn  > vuIn  ? VU_ATTACK : VU_RELEASE);
             vuOut = rawOut + (vuOut - rawOut) * (rawOut > vuOut ? VU_ATTACK : VU_RELEASE);

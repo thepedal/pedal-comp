@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Pedal Comp.NET</AssemblyName>
     <RootNamespace>WDE.PedalComp</RootNamespace>
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
     <Platforms>AnyCPU;x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <ReBuzzDir Condition="'$(ReBuzzDir)' == ''">C:\Program Files\ReBuzz</ReBuzzDir>
